@@ -80,7 +80,7 @@ display:
     enable_pin: GPIO26
     clock_speed: 25000000
     brightness: 10%
-    update_interval: 33ms
+    update_interval: 13ms
     lambda: |-
       for (int y = 0; y < 16; y++) {
         for (int x = 0; x < 16; x++) {
@@ -103,7 +103,7 @@ Options:
 | `enable_pin_inverted` | `true` | Set to `false` for an active-high enable. |
 | `clock_speed` | `10000000` | SPI clock. `25000000` is the SCT2024 maximum and is used in the example. |
 | `brightness` | `100%` | Initial global brightness. `10%` is a comfortable test level. |
-| `update_interval` | `1s` | How often the display lambda is rendered and re-encoded. |
+| `update_interval` | `1s` | How often the display lambda is rendered, snapped down to whole panel frames (12.7 ms each). `13ms` ≈ 79 fps; `never` renders only on demand. |
 
 Grayscale comes from the **white** channel of `Color`. RGB colors are converted
 to perceived luminance, so existing monochrome display code works unchanged.
@@ -141,8 +141,13 @@ animations every eight seconds.
 column left-to-right, or one logical row top-to-bottom, about every 0.5 s at
 100 % speed. Use them to check the shift-register mapping and orientation.
 
-The display updates at `update_interval: 33ms` (about 30 fps) while the panel
-still refreshes its BAM frames at ~78 Hz independently.
+The `update_interval` is **snapped down to whole panel frames** (12.7 ms each),
+so every animation frame is shown for an exact number of refreshes instead of
+beating against them. `update_interval: 13ms` renders once per panel frame
+(~79 fps, the smoothest setting); `26ms` renders every other frame (~39 fps);
+the default `1s` still renders once a second for static content. Because the
+render is driven from the component's `loop()` on a new panel frame, it stays
+phase-locked even if the main loop is briefly delayed.
 
 ## Build and flash
 

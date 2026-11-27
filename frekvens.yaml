@@ -77,7 +77,10 @@ display:
     # Boot with the panel off; the Brightness number controls the OE PWM duty.
     # Dimming does not reduce the grayscale resolution.
     brightness: 0%
-    update_interval: 33ms
+    # Rendering is phase-locked to the panel refresh and rounded down to whole
+    # frames. The panel runs at ~79 Hz (12.7 ms), so 13 ms means one render per
+    # panel frame (~79 fps); 26 ms would mean every other frame (~39 fps).
+    update_interval: 13ms
     lambda: |-
       const float PI = 3.14159265f;
       const float speed = id(animation_speed).state / 100.0f;

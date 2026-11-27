@@ -19,6 +19,9 @@ static const char *const TAG = "frekvens";
 // with 7 bitplanes (128 gray levels). Plane 0 lasts 100 us, which leaves
 // enough headroom for the SPI transfer (~45 us) plus the task wake-up.
 static constexpr uint32_t BASE_TICK_US = 50;
+// 2 + 4 + ... + 128 ticks make one full set of 7 BAM bitplanes.
+static constexpr uint32_t FRAME_TICKS = 254;
+static constexpr uint32_t FRAME_PERIOD_US = BASE_TICK_US * FRAME_TICKS;
 
 void FrekvensDisplay::setup() {
   this->init_internal_(PANEL_SIZE * PANEL_SIZE);
@@ -152,10 +155,26 @@ void FrekvensDisplay::setup() {
   }
 
   this->update_enable_output_();
-  const uint32_t frame_rate = 1'000'000u / (BASE_TICK_US * 254u);
-  ESP_LOGI(TAG, "Frekvens panel started (SPI %u Hz, %u bit BAM, %u Hz frame rate)",
+
+  // Snap the requested poll interval to whole panel frames. This keeps the
+  // animation phase-locked to the refresh instead of sampling it asynchronously,
+  // which used to make identical animation frames last 2 or 3 panel frames in
+  // an uneven pattern (visible judder). Flooring also means the render rate is
+  // never slower than requested.
+  const uint32_t poll_ms = this->get_update_interval();
+  this->auto_render_ = poll_ms != SCHEDULER_DONT_RUN;
+  this->frames_per_render_ =
+      !this->auto_render_ || poll_ms == 0
+          ? 1
+          : static_cast<uint32_t>(
+                std::max<uint64_t>(1, (static_cast<uint64_t>(poll_ms) * 1000u) / FRAME_PERIOD_US));
+  this->last_render_frame_ = this->frame_counter_;
+
+  const uint32_t frame_rate = 1'000'000u / FRAME_PERIOD_US;
+  const uint32_t render_rate = this->auto_render_ ? frame_rate / this->frames_per_render_ : 0;
+  ESP_LOGI(TAG, "Frekvens panel started (SPI %u Hz, %u bit BAM, %u Hz frame rate, %u Hz render rate)",
            static_cast<unsigned>(this->clock_speed_), static_cast<unsigned>(BAM_BITS),
-           static_cast<unsigned>(frame_rate));
+           static_cast<unsigned>(frame_rate), static_cast<unsigned>(render_rate));
 }
 
 void FrekvensDisplay::dump_config() {
@@ -173,8 +192,15 @@ void FrekvensDisplay::dump_config() {
   ESP_LOGCONFIG(TAG, "  Brightness: %.0f%% (%s)", this->brightness_ * 100.0f,
                 this->enable_output_ != nullptr ? "OE PWM" : "software");
   ESP_LOGCONFIG(TAG, "  BAM bit depth: %u", static_cast<unsigned>(BAM_BITS));
-  const uint32_t frame_rate = 1'000'000u / (BASE_TICK_US * 254u);
-  ESP_LOGCONFIG(TAG, "  Frame rate: %u Hz", static_cast<unsigned>(frame_rate));
+  const uint32_t frame_rate = 1'000'000u / FRAME_PERIOD_US;
+  ESP_LOGCONFIG(TAG, "  Panel frame rate: %u Hz", static_cast<unsigned>(frame_rate));
+  if (this->auto_render_) {
+    ESP_LOGCONFIG(TAG, "  Render rate: %u Hz (%u panel frame(s) per render)",
+                  static_cast<unsigned>(frame_rate / this->frames_per_render_),
+                  static_cast<unsigned>(this->frames_per_render_));
+  } else {
+    ESP_LOGCONFIG(TAG, "  Render rate: on demand (update_interval: never)");
+  }
   LOG_UPDATE_INTERVAL(this);
 }
 
@@ -183,31 +209,28 @@ void FrekvensDisplay::loop() {
     return;
   }
 
-  if (this->brightness_dirty_) {
-    this->brightness_dirty_ = false;
-    if (this->enable_output_ != nullptr) {
-      this->update_enable_output_();
-    } else {
-      this->update();
-    }
-  }
+  this->maybe_render_frame_();
 
   const uint32_t now = millis();
   if (now - this->last_stats_ >= 10'000) {
     const uint32_t elapsed = now - this->last_stats_;
     const uint32_t frames = this->frames_;
+    const uint32_t renders = this->renders_;
     const uint32_t missed = this->missed_latches_;
     const uint32_t spi_errors = this->spi_errors_;
     const uint32_t max_wake = this->max_wake_us_;
     const uint32_t max_spi = this->max_spi_us_;
+    const uint32_t max_render = this->max_render_us_;
     const uint32_t wake_total = this->wake_total_us_;
     const uint32_t spi_total = this->spi_total_us_;
     const uint32_t spi_count = this->spi_count_;
     this->frames_ = 0;
+    this->renders_ = 0;
     this->missed_latches_ = 0;
     this->spi_errors_ = 0;
     this->max_wake_us_ = 0;
     this->max_spi_us_ = 0;
+    this->max_render_us_ = 0;
     this->wake_total_us_ = 0;
     this->spi_total_us_ = 0;
     this->spi_count_ = 0;
@@ -219,14 +242,15 @@ void FrekvensDisplay::loop() {
     this->last_stats_ = now;
 
     const uint32_t fps = elapsed > 0 ? static_cast<uint32_t>(frames * 1000ULL / elapsed) : 0;
+    const uint32_t render_fps = elapsed > 0 ? static_cast<uint32_t>(renders * 1000ULL / elapsed) : 0;
     const uint32_t avg_wake = spi_count > 0 ? wake_total / spi_count : 0;
     const uint32_t avg_spi = spi_count > 0 ? spi_total / spi_count : 0;
     ESP_LOGD(TAG,
-             "BAM: %u fps, %u late latch(es), avg wake %u us, avg SPI %u us, max wake %u us, max SPI %u us, "
-             "cores isr=%d task=%d",
-             static_cast<unsigned>(fps), static_cast<unsigned>(missed), static_cast<unsigned>(avg_wake),
-             static_cast<unsigned>(avg_spi), static_cast<unsigned>(max_wake), static_cast<unsigned>(max_spi),
-             this->isr_core_, this->task_core_);
+             "BAM: %u fps, %u render(s)/s, %u late latch(es), avg wake %u us, avg SPI %u us, max wake %u us, "
+             "max SPI %u us, max render %u us, cores isr=%d task=%d",
+             static_cast<unsigned>(fps), static_cast<unsigned>(render_fps), static_cast<unsigned>(missed),
+             static_cast<unsigned>(avg_wake), static_cast<unsigned>(avg_spi), static_cast<unsigned>(max_wake),
+             static_cast<unsigned>(max_spi), static_cast<unsigned>(max_render), this->isr_core_, this->task_core_);
     ESP_LOGD(TAG, "Late latches per plane: %u %u %u %u %u %u %u", static_cast<unsigned>(plane_misses[0]),
              static_cast<unsigned>(plane_misses[1]), static_cast<unsigned>(plane_misses[2]),
              static_cast<unsigned>(plane_misses[3]), static_cast<unsigned>(plane_misses[4]),
@@ -257,6 +281,7 @@ void FrekvensDisplay::resume() {
   this->bam_bit_ = 0;
   this->units_left_ = 1;
   this->frame_ready_.store(false, std::memory_order_release);
+  this->last_render_frame_ = this->frame_counter_;
 
   gptimer_set_raw_count(this->timer_, 0);
   gptimer_start(this->timer_);
@@ -268,15 +293,52 @@ void FrekvensDisplay::update() {
   if (!this->initialized_ || this->suspended_) {
     return;
   }
-  // Keep at most one finished frame waiting. If the display task has not
-  // consumed the previous one yet, try again on the next poll.
+  // With update_interval: never there is no polling; an explicit update (e.g.
+  // component.update) must render right away instead of waiting for the next
+  // paced frame.
+  this->maybe_render_frame_(!this->auto_render_);
+}
+
+void FrekvensDisplay::maybe_render_frame_(bool force) {
+  // Render at most one frame per BAM period, phase-locked to the panel refresh.
+  // The main loop calls this on every iteration, so the animation advances once
+  // per panel frame instead of being sampled asynchronously.
+  if (!this->initialized_ || this->suspended_) {
+    return;
+  }
+  // Apply a pending OE level here rather than only in loop(): the polling
+  // update can run first and must not leave the panel dark until the next
+  // brightness change.
+  if (this->brightness_dirty_ && this->enable_output_ != nullptr) {
+    this->brightness_dirty_ = false;
+    this->update_enable_output_();
+  }
+  const bool brightness_scale =
+      this->brightness_dirty_ && this->enable_output_ == nullptr;  // re-encode with new scaling
+  if (!force && !brightness_scale && !this->auto_render_) {
+    return;
+  }
+  // Keep at most one finished frame waiting until the display task swaps it in.
   if (this->frame_ready_.load(std::memory_order_acquire)) {
-    ESP_LOGV(TAG, "Previous frame not consumed yet, skipping this update");
+    return;
+  }
+  const uint32_t frame = this->frame_counter_;
+  if (!force && !brightness_scale && frame - this->last_render_frame_ < this->frames_per_render_) {
     return;
   }
 
+  this->last_render_frame_ = frame;
+  if (brightness_scale) {
+    this->brightness_dirty_ = false;
+  }
+  this->renders_++;
+  const int64_t start_us = esp_timer_get_time();
   this->do_update_();
   this->encode_frame_();
+  const auto render_us = static_cast<uint32_t>(esp_timer_get_time() - start_us);
+  if (render_us > this->max_render_us_) {
+    this->max_render_us_ = render_us;
+  }
 }
 
 void FrekvensDisplay::set_brightness(float brightness) {
@@ -446,6 +508,7 @@ bool IRAM_ATTR FrekvensDisplay::bam_isr_(gptimer_handle_t timer, const gptimer_a
     if (self->bam_bit_ >= BAM_BITS) {
       self->bam_bit_ = 0;
       self->frames_++;
+      self->frame_counter_++;
     }
     self->units_left_ = 2u << self->bam_bit_;
 

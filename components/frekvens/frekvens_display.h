@@ -71,6 +71,7 @@ class FrekvensDisplay final : public display::DisplayBuffer {
   void encode_frame_();
   void swap_buffers_();
   void update_enable_output_();
+  void maybe_render_frame_(bool force = false);
 
   static void display_task_(void *arg);
   static bool IRAM_ATTR bam_isr_(gptimer_handle_t timer,
@@ -89,11 +90,21 @@ class FrekvensDisplay final : public display::DisplayBuffer {
   bool brightness_dirty_{false};
 
   // Two frame buffers. The display task owns front_/back_ and swaps them at a
-  // frame boundary; update() only builds the buffer that is not displayed.
+  // frame boundary; the main loop only builds the buffer that is not displayed.
   uint16_t bitplanes_[2][BAM_BITS][PLANE_WORDS]{};
   std::atomic<uint8_t> front_{0};
   std::atomic<uint8_t> back_{1};
   std::atomic<bool> frame_ready_{false};
+
+  // Frame-synced rendering. The main loop renders "frames_per_render_" panel
+  // frames after the previous render, so animation frames are always shown for
+  // a whole number of panel refreshes instead of beating against them.
+  volatile uint32_t frame_counter_{0};
+  uint32_t last_render_frame_{0};
+  uint32_t frames_per_render_{1};
+  uint32_t renders_{0};
+  uint32_t max_render_us_{0};
+  bool auto_render_{true};
 
   // Written by the timer ISR / display task respectively.
   volatile bool task_ready_{true};
