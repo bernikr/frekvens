@@ -31,6 +31,15 @@ Dropping only the least significant bit avoids timing misses and keeps the frame
 rate high. The result is visually smooth; 128 levels are plenty for a 16×16
 panel.
 
+The planes are not shown in one descending block: **plane 6 is split into four
+1.6 ms slices** spread across the frame and interleaved with the lower planes.
+The total time per plane (and therefore every gray level) is unchanged, but
+pixels at high brightness now switch at roughly **312 Hz** instead of once per
+79 Hz frame. With the single 6.4 ms MSB block, those bright areas visibly
+flickered; the interleaved schedule removes that without raising the frame rate
+or the ISR load. (Two 3.2 ms slices still showed a slight flicker, so four are
+used.)
+
 A hardware timer (`gptimer`) latches each bitplane. A dedicated high-priority
 FreeRTOS task shifts the next bitplane into the chain while the current one is
 visible. If a transfer is not finished when the next latch is due, the latch is

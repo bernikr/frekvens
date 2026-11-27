@@ -278,7 +278,8 @@ void FrekvensDisplay::resume() {
   while (xSemaphoreTake(this->bam_sem_, 0) == pdTRUE) {
   }
   this->task_ready_ = true;
-  this->bam_bit_ = 0;
+  this->bam_segment_ = BAM_SEGMENTS - 1;
+  this->bam_plane_ = 0;
   this->units_left_ = 1;
   this->frame_ready_.store(false, std::memory_order_release);
   this->last_render_frame_ = this->frame_counter_;
@@ -439,11 +440,12 @@ void FrekvensDisplay::display_task_(void *arg) {
       continue;
     }
 
-    const uint8_t bit = self->bam_bit_;
-    if (bit == 0) {
+    const uint8_t segment = self->bam_segment_;
+    if (segment == 0) {
       // A new frame starts here; publish it before its first plane is sent.
       self->swap_buffers_();
     }
+    const uint8_t plane = BAM_SEQUENCE[segment].plane;
 
     const int64_t start_us = esp_timer_get_time();
     const int64_t isr_us = self->last_isr_us_;
@@ -458,7 +460,7 @@ void FrekvensDisplay::display_task_(void *arg) {
 
     spi_transaction_t transaction{};
     transaction.length = PLANE_WORDS * 16;  // bits
-    transaction.tx_buffer = self->bitplanes_[self->front_.load(std::memory_order_relaxed)][bit];
+    transaction.tx_buffer = self->bitplanes_[self->front_.load(std::memory_order_relaxed)][plane];
 
     const esp_err_t err = spi_device_polling_transmit(self->spi_, &transaction);
     if (err != ESP_OK) {
@@ -492,8 +494,8 @@ bool IRAM_ATTR FrekvensDisplay::bam_isr_(gptimer_handle_t timer, const gptimer_a
       // The next plane is still being shifted in. Do not latch a partially
       // shifted frame; simply show the current plane for one more tick.
       self->missed_latches_++;
-      if (self->bam_bit_ < BAM_BITS) {
-        self->missed_per_plane_[self->bam_bit_]++;
+      if (self->bam_plane_ < BAM_BITS) {
+        self->missed_per_plane_[self->bam_plane_]++;
       }
       return high_priority_task_woken == pdTRUE;
     }
@@ -504,13 +506,18 @@ bool IRAM_ATTR FrekvensDisplay::bam_isr_(gptimer_handle_t timer, const gptimer_a
     esp_rom_delay_us(2);
     gpio_set_level(static_cast<gpio_num_t>(self->latch_pin_), 0);
 
-    self->bam_bit_ = static_cast<uint8_t>(self->bam_bit_ + 1);
-    if (self->bam_bit_ >= BAM_BITS) {
-      self->bam_bit_ = 0;
+    // The plane that was shifted in during the previous slot is now visible.
+    // Set its display time, then wake the task to shift in the next plane.
+    const uint8_t segment = self->bam_segment_;
+    const BamSegment &slot = BAM_SEQUENCE[segment];
+    self->bam_plane_ = slot.plane;
+    self->units_left_ = slot.ticks;
+    const uint8_t next = static_cast<uint8_t>((segment + 1) % BAM_SEGMENTS);
+    self->bam_segment_ = next;
+    if (next == 0) {
       self->frames_++;
       self->frame_counter_++;
     }
-    self->units_left_ = 2u << self->bam_bit_;
 
     self->task_ready_ = false;
     self->isr_core_ = xPortGetCoreID();

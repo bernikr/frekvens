@@ -38,6 +38,22 @@ class FrekvensDisplay final : public display::DisplayBuffer {
   static constexpr int BAM_BITS = 7;
   static constexpr int PLANE_WORDS = 16;  // 256 bits per plane
 
+  /// One display slot of the bitplane schedule.
+  struct BamSegment {
+    uint8_t plane;  // which bitplane to shift in
+    uint8_t ticks;  // how long the previously latched plane is shown (50 us ticks)
+  };
+  // The MSB plane is split into four 1.6 ms slices spread across the frame.
+  // Showing it as one contiguous 6.4 ms block made bright areas (Lissajous,
+  // plasma ridges) flicker at ~79 Hz; this schedule keeps every gray-level
+  // weight identical but raises the MSB toggle rate to ~312 Hz. Two slices
+  // (~156 Hz) still showed a slight flicker, so keep four.
+  static constexpr int BAM_SEGMENTS = 11;
+  static constexpr BamSegment BAM_SEQUENCE[BAM_SEGMENTS] = {
+      {6, 32}, {5, 32}, {6, 32}, {4, 32}, {6, 32}, {3, 16},
+      {2, 8},  {1, 4},  {0, 2},  {6, 32}, {5, 32},
+  };
+
   void set_data_pin(uint8_t pin) { this->data_pin_ = pin; }
   void set_clock_pin(uint8_t pin) { this->clock_pin_ = pin; }
   void set_latch_pin(uint8_t pin) { this->latch_pin_ = pin; }
@@ -108,7 +124,8 @@ class FrekvensDisplay final : public display::DisplayBuffer {
 
   // Written by the timer ISR / display task respectively.
   volatile bool task_ready_{true};
-  volatile uint8_t bam_bit_{0};
+  volatile uint8_t bam_segment_{BAM_SEGMENTS - 1};
+  volatile uint8_t bam_plane_{0};
   volatile uint32_t units_left_{1};
   volatile uint32_t frames_{0};
   volatile uint32_t missed_latches_{0};

@@ -101,10 +101,12 @@ display:
             for (int x = 0; x < 16; x++) {
               float fx = x - cx;
               float fy = y - cy;
-              float v = sinf(fx * 0.55f + t * 1.7f) + sinf(fy * 0.55f - t * 1.3f) +
-                        sinf((fx + fy) * 0.40f + t * 0.9f) +
-                        sinf(sqrtf(fx * fx + fy * fy) * 0.80f - t * 2.1f);
+              float v = sinf(fx * 0.72f + t * 1.7f) + sinf(fy * 0.72f - t * 1.3f) +
+                        sinf((fx + fy) * 0.52f + t * 0.9f) +
+                        sinf(sqrtf(fx * fx + fy * fy) * 1.05f - t * 2.1f);
               v = (v + 4.0f) * 0.125f;
+              // S-curve: deepen the dark cells and sharpen the bright ridges.
+              v = v * v * (3.0f - 2.0f * v);
               it.draw_pixel_at(x, y, Color(0, 0, 0, static_cast<uint8_t>(v * 255.0f)));
             }
           }
