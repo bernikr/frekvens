@@ -105,7 +105,9 @@ display:
                         sinf((fx + fy) * 0.52f + t * 0.9f) +
                         sinf(sqrtf(fx * fx + fy * fy) * 1.05f - t * 2.1f);
               v = (v + 4.0f) * 0.125f;
-              // S-curve: deepen the dark cells and sharpen the bright ridges.
+              // Double S-curve: push the dark cells down and the bright ridges
+              // up, for a punchier plasma while keeping the transition smooth.
+              v = v * v * (3.0f - 2.0f * v);
               v = v * v * (3.0f - 2.0f * v);
               it.draw_pixel_at(x, y, Color(0, 0, 0, static_cast<uint8_t>(v * 255.0f)));
             }
