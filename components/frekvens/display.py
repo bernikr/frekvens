@@ -1,6 +1,7 @@
 from esphome import automation, pins
 import esphome.codegen as cg
 from esphome.components import display, output
+from esphome.components.esp32 import include_builtin_idf_component
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_BRIGHTNESS,
@@ -56,6 +57,9 @@ CONFIG_SCHEMA = cv.All(
 
 
 async def to_code(config):
+    # The BAM timer uses the GPTimer driver, which ESPHome excludes by default.
+    include_builtin_idf_component("esp_driver_gptimer")
+
     var = cg.new_Pvariable(config[CONF_ID])
     await display.register_display(var, config)
 

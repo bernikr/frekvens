@@ -64,7 +64,7 @@ void FrekvensDisplay::setup() {
   bus_config.quadhd_io_num = -1;
   bus_config.max_transfer_sz = PLANE_WORDS * 2;
 
-  esp_err_t err = spi_bus_initialize(HSPI_HOST, &bus_config, SPI_DMA_DISABLED);
+  esp_err_t err = spi_bus_initialize(SPI2_HOST, &bus_config, SPI_DMA_DISABLED);
   if (err == ESP_ERR_INVALID_STATE) {
     // Another component already owns the HSPI bus. The configured pins are then
     // only trustworthy if that component uses the same ones.
@@ -84,7 +84,7 @@ void FrekvensDisplay::setup() {
   // working black/white firmware.
   device_config.flags = SPI_DEVICE_BIT_LSBFIRST;
 
-  err = spi_bus_add_device(HSPI_HOST, &device_config, &this->spi_);
+  err = spi_bus_add_device(SPI2_HOST, &device_config, &this->spi_);
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "Failed to add the SPI device: %s", esp_err_to_name(err));
     this->mark_failed();
